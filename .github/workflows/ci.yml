@@ -1,0 +1,139 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  checks:
+    name: Format, clippy, and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchains
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
+          rustup toolchain install nightly --profile minimal --no-self-update
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-checks-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-checks-
+
+      - name: Format
+        run: cargo +stable fmt --check
+
+      - name: Clippy
+        run: cargo +stable clippy --locked --all-targets -- -D warnings
+
+      - name: Test (stable)
+        run: cargo +stable test --locked
+
+      - name: Test (nightly)
+        run: cargo +nightly test --locked
+
+  build:
+    name: ${{ matrix.name }}
+    needs: checks
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64-gnu-stable
+            toolchain: stable
+            target: x86_64-unknown-linux-gnu
+            rustflags: "-C target-cpu=x86-64-v2 -C link-arg=-Wl,--gc-sections -C link-arg=-Wl,-z,noseparate-code -C link-arg=-Wl,--build-id=none"
+          - name: linux-x86_64-musl-stable
+            toolchain: stable
+            target: x86_64-unknown-linux-musl
+            rustflags: ""
+          - name: linux-x86_64-gnu-nightly
+            toolchain: nightly
+            target: x86_64-unknown-linux-gnu
+            rustflags: "-C target-cpu=x86-64-v2 -C link-arg=-Wl,--gc-sections -C link-arg=-Wl,-z,noseparate-code -C link-arg=-Wl,--build-id=none"
+          - name: linux-x86_64-musl-nightly
+            toolchain: nightly
+            target: x86_64-unknown-linux-musl
+            rustflags: ""
+          - name: linux-x86_64-gnu-v3-nightly
+            toolchain: nightly
+            target: x86_64-unknown-linux-gnu
+            rustflags: "-C target-cpu=x86-64-v3 -C link-arg=-Wl,--gc-sections -C link-arg=-Wl,-z,noseparate-code -C link-arg=-Wl,--build-id=none"
+          - name: linux-x86_64-musl-v3-nightly
+            toolchain: nightly
+            target: x86_64-unknown-linux-musl
+            rustflags: "-C target-cpu=x86-64-v3 -C relocation-model=static -C link-arg=-Wl,--gc-sections -C link-arg=-Wl,-z,noseparate-code -C link-arg=-Wl,--build-id=none"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain and target
+        run: |
+          rustup toolchain install "${{ matrix.toolchain }}" --profile minimal --no-self-update
+          rustup target add "${{ matrix.target }}" --toolchain "${{ matrix.toolchain }}"
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ matrix.name }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ matrix.name }}-
+
+      - name: Set build flags
+        if: matrix.rustflags != ''
+        run: echo "RUSTFLAGS=${{ matrix.rustflags }}" >> "$GITHUB_ENV"
+
+      - name: Build release binary
+        run: cargo +${{ matrix.toolchain }} build --locked --release --target ${{ matrix.target }}
+
+      - name: Smoke test
+        run: |
+          bin="target/${{ matrix.target }}/release/omnifetch"
+          file "$bin"
+          if [[ "${{ matrix.target }}" == *musl* ]]; then
+            file "$bin" | grep -q "statically linked"
+          fi
+          if [[ "${{ matrix.rustflags }}" == *"x86-64-v3"* ]] && ! grep -qw avx2 /proc/cpuinfo; then
+            echo "Runner CPU lacks AVX2; skipping runtime smoke test for x86-64-v3 build"
+          else
+            "$bin" --version
+            test "$("$bin" --list-modules | wc -l)" -eq 86
+            "$bin" --json | python3 -m json.tool > /dev/null
+          fi
+
+      - name: Package
+        run: |
+          artifact="omnifetch-${{ matrix.name }}.tar.gz"
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/omnifetch" dist/omnifetch
+          tar -C dist -czf "$artifact" omnifetch
+          sha256sum "$artifact" > "$artifact.sha256"
+          rm dist/omnifetch
+          ls -lh "$artifact" "$artifact.sha256"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            omnifetch-${{ matrix.name }}.tar.gz
+            omnifetch-${{ matrix.name }}.tar.gz.sha256
+          if-no-files-found: error

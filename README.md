@@ -1,10 +1,14 @@
 # omnifetch
 
+![omnifetch](docs/images/banner-table.svg)
+
 [Русский](README.ru.md)
 
 omnifetch is a Linux system information fetcher written in Rust. It reads system data, prints a compact terminal table, and can emit JSON, SVG, or HTML. The module registry has 86 entries covering the OS and boot setup, desktop and terminal details, hardware, peripherals, network, storage, and custom content. The build has one crate dependency, `libc`.
 
 ## Features
+
+![omnifetch features](docs/images/banner-feature-grid.svg)
 
 - Terminal table with themes, gradients, borders, optional Nerd Font icons, and Russian or English row labels.
 - JSON output for scripts and SVG or HTML export for sharing.

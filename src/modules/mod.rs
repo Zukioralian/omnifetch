@@ -1067,14 +1067,23 @@ mod tests {
             );
         }
         assert!(find_module("no-such-module").is_none());
-        let readme = include_str!("../../README.md");
+        let readme_en = include_str!("../../README.md");
         assert!(
-            readme.contains("86 модулей"),
-            "README module count drifted from registry"
+            readme_en.contains("86 entries"),
+            "English README module count drifted from registry"
         );
         assert!(
-            !readme.contains("88 модулей"),
-            "README still promises 88 modules"
+            !readme_en.contains("88 entries"),
+            "English README still promises 88 modules"
+        );
+        let readme_ru = include_str!("../../README.ru.md");
+        assert!(
+            readme_ru.contains("86 модулей"),
+            "Russian README module count drifted from registry"
+        );
+        assert!(
+            !readme_ru.contains("88 модулей"),
+            "Russian README still promises 88 modules"
         );
     }
 }

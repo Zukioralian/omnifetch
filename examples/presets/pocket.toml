@@ -1,0 +1,6 @@
+# Pocket — минимум для слабых машин и узких терминалов.
+description = "Pocket minimum for narrow terminals"
+logo = mini
+theme = rose-pine
+
+modules = [title, os, kernel, uptime, shell, wm, memory]

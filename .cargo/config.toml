@@ -1,0 +1,25 @@
+[build]
+rustflags = [
+    "-C", "target-cpu=native",
+    "-C", "link-arg=-Wl,--gc-sections",
+    "-C", "link-arg=-Wl,-z,noseparate-code",
+    "-C", "link-arg=-Wl,--build-id=none",
+]
+
+# The musl artifact is meant to be copied between machines. x86-64-v2
+# still guarantees SSE2/SSE4.2/POPCNT used by the inline-asm fast paths, but
+# avoids baking AVX-512 (target-cpu=native) from the build host into it.
+#
+# relocation-model=static links ET_EXEC instead of static-pie: no dynamic
+# relocations (1831 R_X86_64_RELATIVE), no GOT indirection for statics.
+# Measured on the deep-opt VM: default -14%, minimal -16%, --all --no-cache
+# -2.6%, binary -54 KiB. Trade-off: the image itself loses ASLR (stack/mmap
+# ASLR remain). Remove this one flag to get static-pie back.
+[target.x86_64-unknown-linux-musl]
+rustflags = [
+    "-C", "target-cpu=x86-64-v2",
+    "-C", "relocation-model=static",
+    "-C", "link-arg=-Wl,--gc-sections",
+    "-C", "link-arg=-Wl,-z,noseparate-code",
+    "-C", "link-arg=-Wl,--build-id=none",
+]

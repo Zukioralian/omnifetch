@@ -1,0 +1,18 @@
+# Rice — плотный терминальный набор в стиле unixporn-скриншотов.
+description = "Dense terminal rice: mini logo, shell and fonts"
+logo = mini
+theme = tokyo-night
+
+modules = [
+    title, separator,
+    os, kernel, shell, terminal, terminalfont, editor,
+    wm, theme, icons,
+    cpu, memory, colors
+]
+
+[keys]
+memory = "RAM"
+terminalfont = "Term Font"
+
+[format]
+memory = "{bar} {pct}%  {used} / {total}"

@@ -1,0 +1,21 @@
+# Aurora — витрина рабочего стола: WM/DE и темы Qt+GTK крупным планом.
+description = "Desktop showcase: WM, DE, Qt/GTK themes, framed"
+logo = top
+border = true
+theme = catppuccin
+
+modules = [
+    title, separator,
+    os, host, kernel, uptime, packages,
+    shell, terminal, wm, de, theme, icons, font, cursor,
+    cpu, gpu, memory, disk,
+    colors
+]
+
+[bar]
+width = 20
+fill = "█"
+empty = "░"
+
+[format]
+memory = "{used} / {total} {bar} {pct}%"

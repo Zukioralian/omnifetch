@@ -1,0 +1,15 @@
+# Dev — окружение разработчика: редактор, тулчейны, контейнеры.
+description = "Developer environment: editor, toolchains, containers"
+theme = dracula
+
+modules = [
+    title, separator,
+    os, kernel, uptime, packages, locale,
+    shell, terminal, terminalfont, editor, wm,
+    cpu, memory, disk,
+    devenv, containers,
+    colors
+]
+
+[format]
+memory = "{used} / {total} {bar} {pct}%"

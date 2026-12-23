@@ -1,0 +1,16 @@
+# Workstation — аудит железа и температур без мониторинга в реальном времени.
+description = "Hardware audit with temperatures and displays"
+theme = nord
+
+modules = [
+    title, separator,
+    host, board, bios, chassis,
+    cpu, cpucache, cputemp, gpu, gpudriver,
+    memory, physicalmemory, swap, disk, physicaldisk,
+    display, resolution, battery, poweradapter,
+    colors
+]
+
+[format]
+memory = "{used} / {total} {bar} {pct}%"
+disk = "{mount} {used} / {total} ({pct}%)"

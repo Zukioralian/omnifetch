@@ -276,6 +276,9 @@ pub fn collect() -> Option<(String, HashMap<String, String>)> {
     display.push_str(" (");
     display.push_str(cores_s);
     display.push_str(" threads)");
+    if !crate::modules::collect_needs_vars() {
+        return Some((display, HashMap::new()));
+    }
     let mut vars = HashMap::with_capacity(12);
     vars.insert("name".into(), model.clone());
     vars.insert("n".into(), model);
@@ -285,20 +288,7 @@ pub fn collect() -> Option<(String, HashMap<String, String>)> {
 
     // Frequency: sysfs first (kHz), then /proc/cpuinfo (MHz).
     let mut mhz: Option<f64> = None;
-    let cpufreq_present = {
-        let fd = unsafe {
-            libc::open(
-                c"/sys/devices/system/cpu/cpu0/cpufreq".as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-            )
-        };
-        if fd >= 0 {
-            unsafe { libc::close(fd) };
-            true
-        } else {
-            false
-        }
-    };
+    let cpufreq_present = { crate::utils::is_dir_bytes(b"/sys/devices/system/cpu/cpu0/cpufreq") };
     for cpu in 0..if cpufreq_present { cores.max(1) } else { 0 } {
         // Stack-built path instead of format! + read_first_line.
         let mut path = [0u8; 96];

@@ -303,9 +303,19 @@ pub fn skip_ansi(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
-/// Raw x86_64 Linux direct syscalls bypassing libc PLT/GOT overhead
-#[cfg(target_arch = "x86_64")]
+/// Direct Linux syscalls. On x86_64 these trap with `syscall` and skip the
+/// libc PLT/GOT path used by microfetch-style collectors. Other arches keep
+/// the same signatures and fall back to libc, converting `-1`/`errno` into
+/// the kernel's negative-errno return so callers can share one check.
 pub mod raw_sys {
+    #[cfg(not(target_arch = "x86_64"))]
+    #[inline(always)]
+    fn libc_neg_errno() -> i64 {
+        -(std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EIO) as i64)
+    }
+
     /// # Safety
     /// `buf` must point to `len` readable bytes.
     #[cfg(target_arch = "x86_64")]
@@ -331,11 +341,13 @@ pub mod raw_sys {
     #[cfg(not(target_arch = "x86_64"))]
     #[inline(always)]
     pub unsafe fn sys_write(fd: i32, buf: *const u8, len: usize) -> isize {
-        unsafe { libc::write(fd, buf as *const libc::c_void, len) }
+        let n = unsafe { libc::write(fd, buf as *const libc::c_void, len) };
+        if n < 0 { libc_neg_errno() as isize } else { n }
     }
 
     /// # Safety
     /// `path` must point to a NUL-terminated byte string.
+    #[cfg(target_arch = "x86_64")]
     #[inline(always)]
     pub unsafe fn sys_openat(dfd: i32, path: *const u8, flags: i32, mode: i32) -> i64 {
         unsafe {
@@ -356,8 +368,16 @@ pub mod raw_sys {
         }
     }
 
+    #[cfg(not(target_arch = "x86_64"))]
+    #[inline(always)]
+    pub unsafe fn sys_openat(dfd: i32, path: *const u8, flags: i32, mode: i32) -> i64 {
+        let fd = unsafe { libc::openat(dfd, path as *const libc::c_char, flags, mode) };
+        if fd < 0 { libc_neg_errno() } else { fd as i64 }
+    }
+
     /// # Safety
     /// `buf` must point to `count` writable bytes.
+    #[cfg(target_arch = "x86_64")]
     #[inline(always)]
     pub unsafe fn sys_read(fd: i64, buf: *mut u8, count: usize) -> isize {
         unsafe {
@@ -377,8 +397,16 @@ pub mod raw_sys {
         }
     }
 
+    #[cfg(not(target_arch = "x86_64"))]
+    #[inline(always)]
+    pub unsafe fn sys_read(fd: i64, buf: *mut u8, count: usize) -> isize {
+        let n = unsafe { libc::read(fd as i32, buf as *mut libc::c_void, count) };
+        if n < 0 { libc_neg_errno() as isize } else { n }
+    }
+
     /// # Safety
     /// `fd` must be a file descriptor owned by the caller or otherwise valid to close.
+    #[cfg(target_arch = "x86_64")]
     #[inline(always)]
     pub unsafe fn sys_close(fd: i64) -> i32 {
         unsafe {
@@ -395,48 +423,410 @@ pub mod raw_sys {
             ret
         }
     }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    #[inline(always)]
+    pub unsafe fn sys_close(fd: i64) -> i32 {
+        let rc = unsafe { libc::close(fd as i32) };
+        if rc < 0 { libc_neg_errno() as i32 } else { rc }
+    }
+
+    /// # Safety
+    /// `buf` must point to `count` writable bytes.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub unsafe fn sys_getdents64(fd: i32, buf: *mut u8, count: usize) -> isize {
+        unsafe {
+            let ret: isize;
+            core::arch::asm!(
+                "syscall",
+                in("rax") 217i64, // SYS_getdents64
+                in("rdi") fd as i64,
+                in("rsi") buf,
+                in("rdx") count,
+                lateout("rax") ret,
+                lateout("rcx") _,
+                lateout("r11") _,
+                options(nostack, preserves_flags)
+            );
+            ret
+        }
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    #[inline(always)]
+    pub unsafe fn sys_getdents64(fd: i32, buf: *mut u8, count: usize) -> isize {
+        let n = unsafe { libc::syscall(libc::SYS_getdents64, fd, buf as *mut libc::c_void, count) };
+        if n < 0 {
+            libc_neg_errno() as isize
+        } else {
+            n as isize
+        }
+    }
+
+    /// # Safety
+    /// `path` must be NUL-terminated; `buf` must hold `bufsiz` writable bytes.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub unsafe fn sys_readlinkat(dfd: i32, path: *const u8, buf: *mut u8, bufsiz: usize) -> isize {
+        unsafe {
+            let ret: isize;
+            core::arch::asm!(
+                "syscall",
+                in("rax") 267i64, // SYS_readlinkat
+                in("rdi") dfd as i64,
+                in("rsi") path,
+                in("rdx") buf,
+                in("r10") bufsiz,
+                lateout("rax") ret,
+                lateout("rcx") _,
+                lateout("r11") _,
+                options(nostack, preserves_flags)
+            );
+            ret
+        }
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    #[inline(always)]
+    pub unsafe fn sys_readlinkat(dfd: i32, path: *const u8, buf: *mut u8, bufsiz: usize) -> isize {
+        let n = unsafe {
+            libc::readlinkat(
+                dfd,
+                path as *const libc::c_char,
+                buf as *mut libc::c_char,
+                bufsiz,
+            )
+        };
+        if n < 0 { libc_neg_errno() as isize } else { n }
+    }
+
+    /// # Safety
+    /// `buf` must point to a writable `utsname`.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub unsafe fn sys_uname(buf: *mut libc::utsname) -> i32 {
+        unsafe {
+            let ret: i32;
+            core::arch::asm!(
+                "syscall",
+                in("rax") 63i64, // SYS_uname
+                in("rdi") buf,
+                lateout("rax") ret,
+                lateout("rcx") _,
+                lateout("r11") _,
+                options(nostack, preserves_flags)
+            );
+            ret
+        }
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    #[inline(always)]
+    pub unsafe fn sys_uname(buf: *mut libc::utsname) -> i32 {
+        unsafe { libc::uname(buf) }
+    }
+
+    /// # Safety
+    /// `buf` must point to a writable `sysinfo`.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub unsafe fn sys_sysinfo(buf: *mut libc::sysinfo) -> i32 {
+        unsafe {
+            let ret: i32;
+            core::arch::asm!(
+                "syscall",
+                in("rax") 99i64, // SYS_sysinfo
+                in("rdi") buf,
+                lateout("rax") ret,
+                lateout("rcx") _,
+                lateout("r11") _,
+                options(nostack, preserves_flags)
+            );
+            ret
+        }
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    #[inline(always)]
+    pub unsafe fn sys_sysinfo(buf: *mut libc::sysinfo) -> i32 {
+        unsafe { libc::sysinfo(buf) }
+    }
+
+    /// # Safety
+    /// `path` must be NUL-terminated; `buf` must point to a writable `statfs`.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub unsafe fn sys_statfs(path: *const u8, buf: *mut libc::statfs) -> i32 {
+        unsafe {
+            let ret: i32;
+            core::arch::asm!(
+                "syscall",
+                in("rax") 137i64, // SYS_statfs
+                in("rdi") path,
+                in("rsi") buf,
+                lateout("rax") ret,
+                lateout("rcx") _,
+                lateout("r11") _,
+                options(nostack, preserves_flags)
+            );
+            ret
+        }
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    #[inline(always)]
+    pub unsafe fn sys_statfs(path: *const u8, buf: *mut libc::statfs) -> i32 {
+        unsafe { libc::statfs(path as *const libc::c_char, buf) }
+    }
+
+    /// # Safety
+    /// `path` must be NUL-terminated.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub unsafe fn sys_faccessat(dfd: i32, path: *const u8, mode: i32) -> i32 {
+        unsafe {
+            let ret: i32;
+            core::arch::asm!(
+                "syscall",
+                in("rax") 269i64, // SYS_faccessat
+                in("rdi") dfd as i64,
+                in("rsi") path,
+                in("rdx") mode as i64,
+                lateout("rax") ret,
+                lateout("rcx") _,
+                lateout("r11") _,
+                options(nostack, preserves_flags)
+            );
+            ret
+        }
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    #[inline(always)]
+    pub unsafe fn sys_faccessat(dfd: i32, path: *const u8, mode: i32) -> i32 {
+        unsafe { libc::faccessat(dfd, path as *const libc::c_char, mode, 0) }
+    }
+
+    /// # Safety
+    /// `path` must be NUL-terminated; `buf` must point to a writable `stat`.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub unsafe fn sys_newfstatat(
+        dfd: i32,
+        path: *const u8,
+        buf: *mut libc::stat,
+        flags: i32,
+    ) -> i32 {
+        unsafe {
+            let ret: i32;
+            core::arch::asm!(
+                "syscall",
+                in("rax") 262i64, // SYS_newfstatat
+                in("rdi") dfd as i64,
+                in("rsi") path,
+                in("rdx") buf,
+                in("r10") flags as i64,
+                lateout("rax") ret,
+                lateout("rcx") _,
+                lateout("r11") _,
+                options(nostack, preserves_flags)
+            );
+            ret
+        }
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    #[inline(always)]
+    pub unsafe fn sys_newfstatat(
+        dfd: i32,
+        path: *const u8,
+        buf: *mut libc::stat,
+        flags: i32,
+    ) -> i32 {
+        unsafe { libc::fstatat(dfd, path as *const libc::c_char, buf, flags) }
+    }
+
+    /// # Safety
+    /// `buf` must point to a writable `stat`.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub unsafe fn sys_fstat(fd: i32, buf: *mut libc::stat) -> i32 {
+        unsafe {
+            let ret: i32;
+            core::arch::asm!(
+                "syscall",
+                in("rax") 5i64, // SYS_fstat
+                in("rdi") fd as i64,
+                in("rsi") buf,
+                lateout("rax") ret,
+                lateout("rcx") _,
+                lateout("r11") _,
+                options(nostack, preserves_flags)
+            );
+            ret
+        }
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    #[inline(always)]
+    pub unsafe fn sys_fstat(fd: i32, buf: *mut libc::stat) -> i32 {
+        unsafe { libc::fstat(fd, buf) }
+    }
+
+    /// # Safety
+    /// `mask` must point to `size` writable bytes.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub unsafe fn sys_sched_getaffinity(pid: i32, size: usize, mask: *mut u8) -> isize {
+        unsafe {
+            let ret: isize;
+            core::arch::asm!(
+                "syscall",
+                in("rax") 204i64, // SYS_sched_getaffinity
+                in("rdi") pid as i64,
+                in("rsi") size,
+                in("rdx") mask,
+                lateout("rax") ret,
+                lateout("rcx") _,
+                lateout("r11") _,
+                options(nostack, preserves_flags)
+            );
+            ret
+        }
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    #[inline(always)]
+    pub unsafe fn sys_sched_getaffinity(pid: i32, size: usize, mask: *mut u8) -> isize {
+        let n = unsafe { libc::syscall(libc::SYS_sched_getaffinity, pid, size, mask) };
+        if n < 0 {
+            libc_neg_errno() as isize
+        } else {
+            n as isize
+        }
+    }
 }
 
-/// Zero-overhead stack-buffered file reader using direct inline asm Linux syscalls
+const AT_FDCWD: i32 = -100;
+const O_RDONLY_CLOEXEC: i32 = libc::O_RDONLY | libc::O_CLOEXEC;
+const O_DIR_CLOEXEC: i32 = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+
+#[inline(always)]
+pub fn close_fd(fd: i32) {
+    unsafe {
+        raw_sys::sys_close(fd as i64);
+    }
+}
+
+#[inline(always)]
+pub(crate) fn openat_fd(dirfd: i32, path: *const u8, flags: i32) -> i32 {
+    unsafe { raw_sys::sys_openat(dirfd, path, flags, 0) as i32 }
+}
+
+#[inline(always)]
+pub(crate) fn read_fd(fd: i32, buf: *mut u8, count: usize) -> isize {
+    loop {
+        let n = unsafe { raw_sys::sys_read(fd as i64, buf, count) };
+        if n != -(libc::EINTR as isize) {
+            return n;
+        }
+    }
+}
+
+/// File size from `fstat`, or `None` when the fd is unusable.
+pub fn fstat_size(fd: i32) -> Option<usize> {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { raw_sys::sys_fstat(fd, &mut st) } != 0 || st.st_size < 0 {
+        return None;
+    }
+    Some(st.st_size as usize)
+}
+
+/// Read an open fd until EOF, capped at `max` bytes. A short read is
+/// not treated as EOF: some filesystems return partial buffers.
+pub fn read_fd_to_vec(fd: i32, hint: usize, max: usize) -> Option<Vec<u8>> {
+    let mut buf = Vec::with_capacity(hint.min(max).max(1));
+    loop {
+        if buf.len() == buf.capacity() {
+            if buf.capacity() >= max {
+                let mut extra = [0u8; 1];
+                return match read_fd(fd, extra.as_mut_ptr(), 1) {
+                    0 => Some(buf),
+                    _ => None,
+                };
+            }
+            let grow = buf
+                .capacity()
+                .saturating_mul(2)
+                .min(max)
+                .max(buf.capacity() + 1);
+            buf.reserve(grow - buf.capacity());
+        }
+        let spare = buf.spare_capacity_mut();
+        let slice =
+            unsafe { std::slice::from_raw_parts_mut(spare.as_mut_ptr() as *mut u8, spare.len()) };
+        match read_fd(fd, slice.as_mut_ptr(), slice.len()) {
+            n if n < 0 => return None,
+            0 => return Some(buf),
+            n => unsafe { buf.set_len(buf.len() + n as usize) },
+        }
+    }
+}
+
+unsafe extern "C" {
+    static mut environ: *mut *mut libc::c_char;
+}
+
+/// Walk `environ` without libc `getenv`. The returned pointer is valid for
+/// the rest of the process unless the environment is mutated.
+fn getenv_ptr(name: &CStr) -> *const libc::c_char {
+    let name_bytes = name.to_bytes();
+    unsafe {
+        let mut env = environ;
+        if env.is_null() {
+            return std::ptr::null();
+        }
+        loop {
+            let entry = *env;
+            if entry.is_null() {
+                return std::ptr::null();
+            }
+            let mut i = 0usize;
+            loop {
+                let b = *entry.add(i) as u8;
+                if i == name_bytes.len() {
+                    if b == b'=' {
+                        return entry.add(i + 1);
+                    }
+                    break;
+                }
+                if b != name_bytes[i] {
+                    break;
+                }
+                i += 1;
+            }
+            env = env.add(1);
+        }
+    }
+}
+
+/// Zero-overhead stack-buffered file reader using direct Linux syscalls.
 #[inline(always)]
 pub fn read_small_file<'a>(path: &CStr, buf: &'a mut [u8]) -> Option<&'a [u8]> {
     if buf.is_empty() {
         return None;
     }
-    #[cfg(target_arch = "x86_64")]
-    unsafe {
-        // AT_FDCWD = -100, O_RDONLY = 0, O_CLOEXEC = 0o2000000 (0x80000)
-        let fd = raw_sys::sys_openat(-100, path.as_ptr() as *const u8, 0x80000, 0);
-        if fd < 0 {
-            return None;
-        }
-        let mut n = raw_sys::sys_read(fd, buf.as_mut_ptr(), buf.len());
-        while n == -(libc::EINTR as isize) {
-            n = raw_sys::sys_read(fd, buf.as_mut_ptr(), buf.len());
-        }
-        raw_sys::sys_close(fd);
-        if n > 0 {
-            Some(&buf[..n as usize])
-        } else {
-            None
-        }
+    let fd = openat_fd(AT_FDCWD, path.as_ptr() as *const u8, O_RDONLY_CLOEXEC);
+    if fd < 0 {
+        return None;
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    unsafe {
-        let fd = libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
-        if fd < 0 {
-            return None;
-        }
-        let mut n = libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len());
-        while n == -(libc::EINTR as isize) {
-            n = libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len());
-        }
-        libc::close(fd);
-        if n > 0 {
-            Some(&buf[..n as usize])
-        } else {
-            None
-        }
+    let n = read_fd(fd, buf.as_mut_ptr(), buf.len());
+    close_fd(fd);
+    if n > 0 {
+        Some(&buf[..n as usize])
+    } else {
+        None
     }
 }
 
@@ -447,41 +837,17 @@ pub fn read_small_file_uninit<'a, const N: usize>(
     path: &CStr,
     buf: &'a mut std::mem::MaybeUninit<[u8; N]>,
 ) -> Option<&'a [u8]> {
-    #[cfg(target_arch = "x86_64")]
-    unsafe {
-        let fd = raw_sys::sys_openat(-100, path.as_ptr() as *const u8, 0x80000, 0);
-        if fd < 0 {
-            return None;
-        }
-        let ptr = buf.as_mut_ptr() as *mut u8;
-        let mut n = raw_sys::sys_read(fd, ptr, N);
-        while n == -(libc::EINTR as isize) {
-            n = raw_sys::sys_read(fd, ptr, N);
-        }
-        raw_sys::sys_close(fd);
-        if n > 0 {
-            Some(std::slice::from_raw_parts(ptr, n as usize))
-        } else {
-            None
-        }
+    let fd = openat_fd(AT_FDCWD, path.as_ptr() as *const u8, O_RDONLY_CLOEXEC);
+    if fd < 0 {
+        return None;
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    unsafe {
-        let fd = libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
-        if fd < 0 {
-            return None;
-        }
-        let ptr = buf.as_mut_ptr() as *mut u8;
-        let mut n = libc::read(fd, ptr as *mut libc::c_void, N);
-        while n == -(libc::EINTR as isize) {
-            n = libc::read(fd, ptr as *mut libc::c_void, N);
-        }
-        libc::close(fd);
-        if n > 0 {
-            Some(std::slice::from_raw_parts(ptr, n as usize))
-        } else {
-            None
-        }
+    let ptr = buf.as_mut_ptr() as *mut u8;
+    let n = read_fd(fd, ptr, N);
+    close_fd(fd);
+    if n > 0 {
+        Some(unsafe { std::slice::from_raw_parts(ptr, n as usize) })
+    } else {
+        None
     }
 }
 
@@ -659,7 +1025,7 @@ fn uname_fields() -> &'static UnameFields {
     static CACHE: std::sync::OnceLock<UnameFields> = std::sync::OnceLock::new();
     CACHE.get_or_init(|| unsafe {
         let mut uts: libc::utsname = std::mem::zeroed();
-        if libc::uname(&mut uts) != 0 {
+        if raw_sys::sys_uname(&mut uts) != 0 {
             return UnameFields {
                 release: None,
                 machine: None,
@@ -696,7 +1062,7 @@ pub fn get_uptime() -> Option<u64> {
             Some(ts.tv_sec as u64)
         } else {
             let mut info: std::mem::MaybeUninit<libc::sysinfo> = std::mem::MaybeUninit::uninit();
-            if libc::sysinfo(info.as_mut_ptr()) == 0 {
+            if raw_sys::sys_sysinfo(info.as_mut_ptr()) == 0 {
                 Some(info.assume_init().uptime as u64)
             } else {
                 None
@@ -720,26 +1086,14 @@ pub fn scan_dir(path: &CStr, mut f: impl FnMut(&[u8], i32)) -> bool {
 
 /// Like [`scan_dir`], but the callback returns false to stop early.
 pub fn scan_dir_while(path: &CStr, mut f: impl FnMut(&[u8], i32) -> bool) -> bool {
-    let fd = unsafe {
-        libc::open(
-            path.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
-    };
+    let fd = openat_fd(AT_FDCWD, path.as_ptr() as *const u8, O_DIR_CLOEXEC);
     if fd < 0 {
         return false;
     }
     let mut buf = std::mem::MaybeUninit::<[u8; 8192]>::uninit();
     let buf_ptr = buf.as_mut_ptr() as *mut u8;
     loop {
-        let n = unsafe {
-            libc::syscall(
-                libc::SYS_getdents64,
-                fd,
-                buf_ptr as *mut libc::c_void,
-                8192usize,
-            )
-        };
+        let n = unsafe { raw_sys::sys_getdents64(fd, buf_ptr, 8192) };
         if n <= 0 {
             break;
         }
@@ -758,13 +1112,13 @@ pub fn scan_dir_while(path: &CStr, mut f: impl FnMut(&[u8], i32) -> bool) -> boo
                 .unwrap_or(name_field.len());
             let name = &name_field[..name_len];
             if name != b"." && name != b".." && !f(name, fd) {
-                unsafe { libc::close(fd) };
+                close_fd(fd);
                 return true;
             }
             off += reclen;
         }
     }
-    unsafe { libc::close(fd) };
+    close_fd(fd);
     true
 }
 
@@ -777,23 +1131,14 @@ pub fn read_line_at(dirfd: i32, name: &[u8], suffix: &[u8], out: &mut [u8]) -> O
     }
     path[..name.len()].copy_from_slice(name);
     path[name.len()..name.len() + suffix.len()].copy_from_slice(suffix);
-    let fd = unsafe {
-        libc::openat(
-            dirfd,
-            path.as_ptr() as *const libc::c_char,
-            libc::O_RDONLY | libc::O_CLOEXEC,
-        )
-    };
+    let fd = openat_fd(dirfd, path.as_ptr(), O_RDONLY_CLOEXEC);
     if fd < 0 {
         return None;
     }
     let mut buf = std::mem::MaybeUninit::<[u8; 1024]>::uninit();
     let ptr = buf.as_mut_ptr() as *mut u8;
-    let mut n = unsafe { libc::read(fd, ptr as *mut libc::c_void, 1024) };
-    while n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-        n = unsafe { libc::read(fd, ptr as *mut libc::c_void, 1024) };
-    }
-    unsafe { libc::close(fd) };
+    let n = read_fd(fd, ptr, 1024);
+    close_fd(fd);
     if n <= 0 {
         return None;
     }
@@ -826,14 +1171,7 @@ pub fn readlink_name_at(dirfd: i32, name: &[u8], suffix: &[u8]) -> Option<String
     path[..name.len()].copy_from_slice(name);
     path[name.len()..name.len() + suffix.len()].copy_from_slice(suffix);
     let mut buf = [0u8; 512];
-    let n = unsafe {
-        libc::readlinkat(
-            dirfd,
-            path.as_ptr() as *const libc::c_char,
-            buf.as_mut_ptr() as *mut libc::c_char,
-            buf.len(),
-        )
-    };
+    let n = unsafe { raw_sys::sys_readlinkat(dirfd, path.as_ptr(), buf.as_mut_ptr(), buf.len()) };
     if n <= 0 {
         return None;
     }
@@ -852,20 +1190,11 @@ pub fn readlink_name_at(dirfd: i32, name: &[u8], suffix: &[u8]) -> Option<String
 /// the trimmed value, or None when unset, empty, or not valid UTF-8
 /// (matching `env::var` error handling for the callers that used it).
 pub fn env_trimmed(name: &CStr) -> Option<String> {
-    let ptr = unsafe { libc::getenv(name.as_ptr()) };
-    if ptr.is_null() {
-        return None;
-    }
-    let value = unsafe { CStr::from_ptr(ptr) }.to_str().ok()?.trim();
-    if value.is_empty() {
-        None
-    } else {
-        Some(value.to_string())
-    }
+    env_trimmed_str(name).map(str::to_owned)
 }
 
 pub fn env_present(name: &CStr) -> bool {
-    !unsafe { libc::getenv(name.as_ptr()) }.is_null()
+    !getenv_ptr(name).is_null()
 }
 
 /// FxHash-style hasher for internal maps keyed by short module/config
@@ -914,7 +1243,7 @@ pub type FastMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherD
 
 /// Untrimmed `getenv` value as an owned String (None when unset/non-UTF-8).
 pub fn env_string(name: &CStr) -> Option<String> {
-    let ptr = unsafe { libc::getenv(name.as_ptr()) };
+    let ptr = getenv_ptr(name);
     if ptr.is_null() {
         return None;
     }
@@ -999,7 +1328,7 @@ pub fn has_extension(name: &[u8], ext: &[u8]) -> bool {
 /// collect run, hence the `'static` slice; callers must not mutate the
 /// environment concurrently (collectors never do).
 pub fn env_bytes(name: &CStr) -> Option<&'static [u8]> {
-    let ptr = unsafe { libc::getenv(name.as_ptr()) };
+    let ptr = getenv_ptr(name);
     if ptr.is_null() {
         None
     } else {
@@ -1015,12 +1344,7 @@ pub fn env_trimmed_str(name: &CStr) -> Option<&'static str> {
 }
 
 fn open_dir_cstr(path: &CStr) -> i32 {
-    unsafe {
-        libc::open(
-            path.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
-    }
+    openat_fd(AT_FDCWD, path.as_ptr() as *const u8, O_DIR_CLOEXEC)
 }
 
 /// Open `<dirfd>/<name>` as a directory (name may contain `/`).
@@ -1028,23 +1352,11 @@ pub fn open_dir_at(dirfd: i32, name: &[u8]) -> Option<i32> {
     let mut path = [0u8; 512];
     if name.len() >= path.len() {
         let c = CString::new(name).ok()?;
-        let fd = unsafe {
-            libc::openat(
-                dirfd,
-                c.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-            )
-        };
+        let fd = openat_fd(dirfd, c.as_ptr() as *const u8, O_DIR_CLOEXEC);
         return if fd >= 0 { Some(fd) } else { None };
     }
     path[..name.len()].copy_from_slice(name);
-    let fd = unsafe {
-        libc::openat(
-            dirfd,
-            path.as_ptr() as *const libc::c_char,
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
-    };
+    let fd = openat_fd(dirfd, path.as_ptr(), O_DIR_CLOEXEC);
     if fd >= 0 { Some(fd) } else { None }
 }
 
@@ -1062,11 +1374,11 @@ pub fn exists_at(dirfd: i32, name: &[u8], suffix: &[u8]) -> bool {
         v.extend_from_slice(name);
         v.extend_from_slice(suffix);
         let Ok(c) = CString::new(v) else { return false };
-        return unsafe { libc::faccessat(dirfd, c.as_ptr(), libc::F_OK, 0) == 0 };
+        return unsafe { raw_sys::sys_faccessat(dirfd, c.as_ptr() as *const u8, libc::F_OK) == 0 };
     }
     path[..name.len()].copy_from_slice(name);
     path[name.len()..total].copy_from_slice(suffix);
-    unsafe { libc::faccessat(dirfd, path.as_ptr() as *const libc::c_char, libc::F_OK, 0) == 0 }
+    unsafe { raw_sys::sys_faccessat(dirfd, path.as_ptr(), libc::F_OK) == 0 }
 }
 
 /// `Path::exists` equivalent for a byte path (follows links).
@@ -1080,12 +1392,12 @@ pub fn is_dir_bytes(path: &[u8]) -> bool {
     let rc = if path.len() < 512 {
         let mut buf = [0u8; 512];
         buf[..path.len()].copy_from_slice(path);
-        unsafe { libc::stat(buf.as_ptr() as *const libc::c_char, &mut st) }
+        unsafe { raw_sys::sys_newfstatat(AT_FDCWD, buf.as_ptr(), &mut st, 0) }
     } else {
         let Ok(c) = CString::new(path) else {
             return false;
         };
-        unsafe { libc::stat(c.as_ptr(), &mut st) }
+        unsafe { raw_sys::sys_newfstatat(AT_FDCWD, c.as_ptr() as *const u8, &mut st, 0) }
     };
     rc == 0 && st.st_mode & libc::S_IFMT == libc::S_IFDIR
 }
@@ -1096,12 +1408,12 @@ pub fn is_file_bytes(path: &[u8]) -> bool {
     let rc = if path.len() < 512 {
         let mut buf = [0u8; 512];
         buf[..path.len()].copy_from_slice(path);
-        unsafe { libc::stat(buf.as_ptr() as *const libc::c_char, &mut st) }
+        unsafe { raw_sys::sys_newfstatat(AT_FDCWD, buf.as_ptr(), &mut st, 0) }
     } else {
         let Ok(c) = CString::new(path) else {
             return false;
         };
-        unsafe { libc::stat(c.as_ptr(), &mut st) }
+        unsafe { raw_sys::sys_newfstatat(AT_FDCWD, c.as_ptr() as *const u8, &mut st, 0) }
     };
     rc == 0 && st.st_mode & libc::S_IFMT == libc::S_IFREG
 }
@@ -1121,19 +1433,20 @@ pub fn entry_is_dir(dirfd: i32, name: &[u8], d_type: u8) -> bool {
                 };
                 let mut st: libc::stat = unsafe { std::mem::zeroed() };
                 return unsafe {
-                    libc::fstatat(dirfd, c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) == 0
+                    raw_sys::sys_newfstatat(
+                        dirfd,
+                        c.as_ptr() as *const u8,
+                        &mut st,
+                        libc::AT_SYMLINK_NOFOLLOW,
+                    ) == 0
                         && st.st_mode & libc::S_IFMT == libc::S_IFDIR
                 };
             }
             path[..name.len()].copy_from_slice(name);
             let mut st: libc::stat = unsafe { std::mem::zeroed() };
             unsafe {
-                libc::fstatat(
-                    dirfd,
-                    path.as_ptr() as *const libc::c_char,
-                    &mut st,
-                    libc::AT_SYMLINK_NOFOLLOW,
-                ) == 0
+                raw_sys::sys_newfstatat(dirfd, path.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW)
+                    == 0
                     && st.st_mode & libc::S_IFMT == libc::S_IFDIR
             }
         }
@@ -1148,14 +1461,7 @@ pub fn scan_dir_fd_typed_while(fd: i32, mut f: impl FnMut(&[u8], i32, u8) -> boo
     let mut buf = std::mem::MaybeUninit::<[u8; 8192]>::uninit();
     let buf_ptr = buf.as_mut_ptr() as *mut u8;
     loop {
-        let n = unsafe {
-            libc::syscall(
-                libc::SYS_getdents64,
-                fd,
-                buf_ptr as *mut libc::c_void,
-                8192usize,
-            )
-        };
+        let n = unsafe { raw_sys::sys_getdents64(fd, buf_ptr, 8192) };
         if n <= 0 {
             break;
         }
@@ -1194,7 +1500,7 @@ pub fn scan_dir_typed_while(path: &CStr, f: impl FnMut(&[u8], i32, u8) -> bool) 
         return false;
     }
     scan_dir_fd_typed_while(fd, f);
-    unsafe { libc::close(fd) };
+    close_fd(fd);
     true
 }
 
@@ -1213,7 +1519,7 @@ pub fn scan_dir_at_while(dirfd: i32, name: &[u8], f: impl FnMut(&[u8], i32) -> b
         return false;
     };
     scan_dir_fd_while(fd, f);
-    unsafe { libc::close(fd) };
+    close_fd(fd);
     true
 }
 
@@ -1235,7 +1541,7 @@ pub fn scan_dir_at_typed_while(
         return false;
     };
     scan_dir_fd_typed_while(fd, f);
-    unsafe { libc::close(fd) };
+    close_fd(fd);
     true
 }
 
@@ -1254,7 +1560,7 @@ pub fn scan_dir_bytes_while(path: &[u8], f: impl FnMut(&[u8], i32) -> bool) -> b
         return false;
     };
     scan_dir_fd_while(fd, f);
-    unsafe { libc::close(fd) };
+    close_fd(fd);
     true
 }
 
@@ -1264,7 +1570,7 @@ pub fn scan_dir_bytes_typed_while(path: &[u8], f: impl FnMut(&[u8], i32, u8) -> 
         return false;
     };
     scan_dir_fd_typed_while(fd, f);
-    unsafe { libc::close(fd) };
+    close_fd(fd);
     true
 }
 
@@ -1280,42 +1586,24 @@ pub fn read_file_at(dirfd: i32, name: &[u8], suffix: &[u8], buf: &mut [u8]) -> O
         v.extend_from_slice(name);
         v.extend_from_slice(suffix);
         let c = CString::new(v).ok()?;
-        unsafe { libc::openat(dirfd, c.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) }
+        openat_fd(dirfd, c.as_ptr() as *const u8, O_RDONLY_CLOEXEC)
     } else {
         path[..name.len()].copy_from_slice(name);
         path[name.len()..total].copy_from_slice(suffix);
-        unsafe {
-            libc::openat(
-                dirfd,
-                path.as_ptr() as *const libc::c_char,
-                libc::O_RDONLY | libc::O_CLOEXEC,
-            )
-        }
+        openat_fd(dirfd, path.as_ptr(), O_RDONLY_CLOEXEC)
     };
     if fd < 0 {
         return None;
     }
     let mut filled = 0usize;
     while filled < buf.len() {
-        let n = unsafe {
-            libc::read(
-                fd,
-                buf[filled..].as_mut_ptr() as *mut libc::c_void,
-                buf.len() - filled,
-            )
-        };
-        if n < 0 {
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            break;
-        }
-        if n == 0 {
+        let n = read_fd(fd, buf[filled..].as_mut_ptr(), buf.len() - filled);
+        if n <= 0 {
             break;
         }
         filled += n as usize;
     }
-    unsafe { libc::close(fd) };
+    close_fd(fd);
     if filled > 0 { Some(filled) } else { None }
 }
 
@@ -2569,17 +2857,11 @@ pub fn read_file_at_cow<'a>(
                 v.extend_from_slice(name);
                 v.extend_from_slice(suffix);
                 let c = CString::new(v).ok()?;
-                unsafe { libc::openat(dirfd, c.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) }
+                openat_fd(dirfd, c.as_ptr() as *const u8, O_RDONLY_CLOEXEC)
             } else {
                 path[..name.len()].copy_from_slice(name);
                 path[name.len()..total].copy_from_slice(suffix);
-                unsafe {
-                    libc::openat(
-                        dirfd,
-                        path.as_ptr() as *const libc::c_char,
-                        libc::O_RDONLY | libc::O_CLOEXEC,
-                    )
-                }
+                openat_fd(dirfd, path.as_ptr(), O_RDONLY_CLOEXEC)
             };
             if fd < 0 {
                 return None;
@@ -2622,11 +2904,10 @@ pub fn affinity_cores() -> usize {
         // 1024-bit mask, the kernel's usual CPU_SETSIZE.
         let mut mask = [0u64; 16];
         let ret = unsafe {
-            libc::syscall(
-                libc::SYS_sched_getaffinity,
+            raw_sys::sys_sched_getaffinity(
                 0,
                 std::mem::size_of_val(&mask),
-                mask.as_mut_ptr(),
+                mask.as_mut_ptr().cast(),
             )
         };
         // The raw syscall returns the number of mask bytes copied

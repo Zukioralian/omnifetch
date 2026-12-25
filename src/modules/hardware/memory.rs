@@ -32,6 +32,10 @@ pub fn collect() -> Option<(String, HashMap<String, String>)> {
     display.push_str(&pct_s);
     display.push_str("%)");
 
+    if !crate::modules::collect_needs_vars() {
+        return Some((display, HashMap::new()));
+    }
+
     let mut vars = HashMap::with_capacity(10);
     vars.insert("u".into(), used_fmt.clone());
     vars.insert("used".into(), used_fmt);

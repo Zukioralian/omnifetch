@@ -307,6 +307,12 @@ fn count_records<const N: usize>(
     count
 }
 
+fn count_records_path<const N: usize>(path: &str, needle: &[u8; N], anchors: [usize; 2]) -> usize {
+    File::open(path)
+        .map(|f| count_records(f, needle, anchors))
+        .unwrap_or(0)
+}
+
 /// Count subdirectories of an open directory fd via getdents64
 /// `d_type` (DT_UNKNOWN falls back to fstatat without following
 /// links, matching `DirEntry::file_type().is_dir()`).
@@ -325,7 +331,7 @@ fn count_dirs(path: &[u8]) -> usize {
     match crate::utils::open_dir_bytes(path) {
         Some(fd) => {
             let count = count_dirs_fd(fd);
-            unsafe { libc::close(fd) };
+            crate::utils::close_fd(fd);
             count
         }
         None => 0,
@@ -391,7 +397,7 @@ fn count_flatpak_at(base: &[u8]) -> usize {
     match crate::utils::open_dir_bytes(base) {
         Some(fd) => {
             let count = count_flatpak_dir(fd);
-            unsafe { libc::close(fd) };
+            crate::utils::close_fd(fd);
             count
         }
         None => 0,
@@ -506,11 +512,13 @@ pub fn collect() -> Option<(String, HashMap<String, String>)> {
     }
 
     // dpkg
-    if let Ok(f) = File::open("/var/lib/dpkg/status") {
-        let cnt = count_records(f, b"\nStatus: install ok installed", [0, 1]);
-        if cnt > 0 {
-            append_count(&mut display, cnt, "dpkg");
-        }
+    let dpkg_cnt = count_records_path(
+        "/var/lib/dpkg/status",
+        b"\nStatus: install ok installed",
+        [0, 1],
+    );
+    if dpkg_cnt > 0 {
+        append_count(&mut display, dpkg_cnt, "dpkg");
     }
 
     let mut flatpak_cnt = count_flatpak_at(b"/var/lib/flatpak");
@@ -523,9 +531,9 @@ pub fn collect() -> Option<(String, HashMap<String, String>)> {
     {
         if let Some(fd) = crate::utils::open_dir_at(home_fd, b".local/share/flatpak") {
             flatpak_cnt += count_flatpak_dir(fd);
-            unsafe { libc::close(fd) };
+            crate::utils::close_fd(fd);
         }
-        unsafe { libc::close(home_fd) };
+        crate::utils::close_fd(home_fd);
     }
     if flatpak_cnt > 0 {
         append_count(&mut display, flatpak_cnt, "flatpak");
@@ -552,11 +560,9 @@ pub fn collect() -> Option<(String, HashMap<String, String>)> {
     }
 
     // apk (Alpine)
-    if let Ok(f) = File::open("/lib/apk/db/installed") {
-        let cnt = count_records(f, b"\nP:", [0, 1]);
-        if cnt > 0 {
-            append_count(&mut display, cnt, "apk");
-        }
+    let apk_cnt = count_records_path("/lib/apk/db/installed", b"\nP:", [0, 1]);
+    if apk_cnt > 0 {
+        append_count(&mut display, apk_cnt, "apk");
     }
 
     // emerge (Gentoo)
@@ -567,7 +573,7 @@ pub fn collect() -> Option<(String, HashMap<String, String>)> {
                 && let Some(cat_fd) = crate::utils::open_dir_at(dirfd, name)
             {
                 cnt += count_dirs_fd(cat_fd);
-                unsafe { libc::close(cat_fd) };
+                crate::utils::close_fd(cat_fd);
             }
         });
         if cnt > 0 {

@@ -19,13 +19,19 @@ pub fn collect() -> Option<(String, HashMap<String, String>)> {
         }
         let mount = mount.replace("\\040", " ");
         let c_mount = CString::new(mount.as_bytes()).ok()?;
-        let mut stat: MaybeUninit<libc::statvfs> = MaybeUninit::uninit();
-        let rc = unsafe { libc::statvfs(c_mount.as_ptr(), stat.as_mut_ptr()) };
+        let mut stat: MaybeUninit<libc::statfs> = MaybeUninit::uninit();
+        let rc = unsafe {
+            crate::utils::raw_sys::sys_statfs(c_mount.as_ptr() as *const u8, stat.as_mut_ptr())
+        };
         if rc != 0 {
             continue;
         }
         let stat = unsafe { stat.assume_init() };
-        let block = stat.f_frsize;
+        let block = if stat.f_frsize > 0 {
+            stat.f_frsize as u64
+        } else {
+            stat.f_bsize as u64
+        };
         let total = stat.f_blocks * block;
         let free = stat.f_bfree * block;
         let avail = stat.f_bavail * block;

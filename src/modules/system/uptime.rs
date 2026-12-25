@@ -102,6 +102,10 @@ pub fn collect() -> Option<(String, HashMap<String, String>)> {
         display.push('s');
     }
 
+    if !crate::modules::collect_needs_vars() {
+        return Some((display, HashMap::new()));
+    }
+
     // Component variables: {days} unbounded, {hours} 0-23,
     // {minutes} 0-59, {seconds} 0-59 (plus the historical short
     // aliases {d}/{h}/{mins}/{m}/{secs}/{s}).

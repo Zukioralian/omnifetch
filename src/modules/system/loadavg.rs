@@ -12,7 +12,7 @@ pub fn collect() -> Option<(String, HashMap<String, String>)> {
         )
     } else {
         let mut info: libc::sysinfo = unsafe { std::mem::zeroed() };
-        if unsafe { libc::sysinfo(&mut info) } != 0 {
+        if unsafe { crate::utils::raw_sys::sys_sysinfo(&mut info) } != 0 {
             return None;
         }
         let scale = (1u64 << 16) as f64;

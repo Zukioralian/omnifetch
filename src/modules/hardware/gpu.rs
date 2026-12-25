@@ -1,11 +1,19 @@
 use std::collections::HashMap;
-use std::fs;
+
+fn read_gpu_file(path: &str) -> Option<String> {
+    let mut buf = [0u8; 8192];
+    let n = crate::utils::read_file_bytes(path.as_bytes(), &mut buf)?;
+    if n == buf.len() {
+        return crate::utils::read_to_string(path);
+    }
+    std::str::from_utf8(&buf[..n]).ok().map(str::to_owned)
+}
 
 fn resolve_gpu_name(pci_addr: &str, vendor: &str, device: &str) -> String {
     // 1. NVIDIA procfs
     if vendor == "0x10de" {
         let nv_info = format!("/proc/driver/nvidia/gpus/{}/information", pci_addr);
-        if let Ok(content) = fs::read_to_string(nv_info) {
+        if let Some(content) = read_gpu_file(&nv_info) {
             for line in content.lines() {
                 if let Some(model) = line.strip_prefix("Model:") {
                     let m = model.trim();
@@ -19,7 +27,7 @@ fn resolve_gpu_name(pci_addr: &str, vendor: &str, device: &str) -> String {
 
     // 2. udev database
     let udev_path = format!("/run/udev/data/+pci:{}", pci_addr);
-    if let Ok(content) = fs::read_to_string(udev_path) {
+    if let Some(content) = read_gpu_file(&udev_path) {
         for line in content.lines() {
             if let Some(model) = line.strip_prefix("E:ID_MODEL_FROM_DATABASE=") {
                 let m = model.trim();
@@ -165,6 +173,8 @@ pub fn collect_with_options(
 
     if gpus.is_empty() {
         None
+    } else if !crate::modules::collect_needs_vars() {
+        Some((gpus.join(", "), HashMap::new()))
     } else {
         Some((gpus.join(", "), vars))
     }

@@ -1785,6 +1785,11 @@ fn main() {
         // session cache, with the TTLs from AGENTS.md for network and packages).
         let volatile = is_volatile(mod_id);
         let needs_vars = mod_id == "os" || cfg.format.contains_key(mod_id);
+        // Volatile modules are never cached, so the default table can
+        // skip template variables. Cacheable collectors still fill them
+        // on a miss: the cache stores metadata for later `[format]` /
+        // privacy runs. Privacy also needs vars to scrub secrets.
+        let collect_vars = needs_vars || !volatile || cfg.privacy;
         let prefetch_idx = PREFETCH_IDS.iter().position(|&id| id == mod_id);
         let job = prefetch_idx.and_then(|i| pending[i].take());
         let (collected, worker_time, cache_miss, net_failure, reason) = match job {
@@ -1814,12 +1819,14 @@ fn main() {
                 continue;
             }
             None if volatile => {
+                modules::set_collect_needs_vars(collect_vars);
                 let result = modules::collect_module_data_with_input_devices(
                     mod_id,
                     &ctx,
                     &mut input_devices,
                 )
                 .map(|(val, raw)| Fetched::Full(val, raw));
+                modules::set_collect_needs_vars(true);
                 (result, None, false, None, None)
             }
             // Network module without a prefetch job (single-module
@@ -1873,12 +1880,14 @@ fn main() {
                         (None, None, false, None, reason)
                     }
                     NetworkPlan::ColdForeground { refresh_on_failure } => {
+                        modules::set_collect_needs_vars(collect_vars);
                         let result = modules::collect_module_data_with_input_devices(
                             mod_id,
                             &ctx,
                             &mut input_devices,
                         )
                         .map(|(val, raw)| Fetched::Full(val, raw));
+                        modules::set_collect_needs_vars(true);
                         let failure = refresh_on_failure.then(|| {
                             (
                                 refresh::negative_marker(mod_id),
@@ -1888,12 +1897,14 @@ fn main() {
                         (result, None, true, failure, None)
                     }
                     NetworkPlan::LongForeground => {
+                        modules::set_collect_needs_vars(collect_vars);
                         let result = modules::collect_module_data_with_input_devices(
                             mod_id,
                             &ctx,
                             &mut input_devices,
                         )
                         .map(|(val, raw)| Fetched::Full(val, raw));
+                        modules::set_collect_needs_vars(true);
                         (result, None, false, None, None)
                     }
                     NetworkPlan::Override => unreachable!(),
@@ -1925,12 +1936,14 @@ fn main() {
                         (None, None, false, None, reason)
                     }
                     None => {
+                        modules::set_collect_needs_vars(collect_vars);
                         let result = modules::collect_module_data_with_input_devices(
                             mod_id,
                             &ctx,
                             &mut input_devices,
                         )
                         .map(|(val, raw)| Fetched::Full(val, raw));
+                        modules::set_collect_needs_vars(true);
                         (result, None, true, None, None)
                     }
                 }

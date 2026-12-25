@@ -57,7 +57,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -1284,43 +1284,16 @@ pub fn claim_refresh_lock(module_id: &str) -> Option<i32> {
 fn read_retained(path: &str) -> Option<Vec<u8>> {
     // O_NOFOLLOW: a planted symlink is not our cache. O_NONBLOCK: a
     // planted FIFO must not block the run (regular files ignore it).
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .ok()?;
-    let mut buf = Vec::with_capacity(8192);
-    loop {
-        if buf.len() == buf.capacity() {
-            if buf.capacity() >= MAX_BUFFERED_CACHE {
-                // Full at the cap: one more byte means oversized.
-                let mut extra = [0u8; 1];
-                return match file.read(&mut extra) {
-                    Ok(0) => Some(buf),
-                    _ => None,
-                };
-            }
-            buf.reserve(buf.capacity().min(MAX_BUFFERED_CACHE - buf.capacity()));
-        }
-        let spare = buf.spare_capacity_mut();
-        // SAFETY: `spare` is uninitialized capacity; read fills the
-        // first `n` bytes, which are then marked initialized.
-        let slice =
-            unsafe { std::slice::from_raw_parts_mut(spare.as_mut_ptr() as *mut u8, spare.len()) };
-        match file.read(slice) {
-            Ok(0) => return Some(buf),
-            Ok(n) => {
-                let filled = n == slice.len();
-                unsafe { buf.set_len(buf.len() + n) };
-                if !filled {
-                    return Some(buf);
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return None,
-        }
+    let c_path = std::ffi::CString::new(path).ok()?;
+    let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let fd = crate::utils::openat_fd(AT_FDCWD, c_path.as_ptr() as *const u8, flags);
+    if fd < 0 {
+        return None;
     }
+    let hint = crate::utils::fstat_size(fd).unwrap_or(8192);
+    let buf = crate::utils::read_fd_to_vec(fd, hint, MAX_BUFFERED_CACHE);
+    crate::utils::close_fd(fd);
+    buf
 }
 
 fn push_u64(out: &mut String, mut value: u64) {

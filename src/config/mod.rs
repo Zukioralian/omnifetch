@@ -336,13 +336,19 @@ impl Config {
         }
 
         let mut candidates: Vec<PathBuf> = Vec::with_capacity(3);
-        if let Ok(env_path) = std::env::var("OMNIFETCH_CONFIG") {
+        if let Some(env_path) = crate::utils::env_bytes(c"OMNIFETCH_CONFIG")
+            && let Ok(env_path) = std::str::from_utf8(env_path)
+        {
             candidates.push(PathBuf::from(env_path));
         }
-        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        if let Some(xdg) = crate::utils::env_bytes(c"XDG_CONFIG_HOME")
+            && let Ok(xdg) = std::str::from_utf8(xdg)
+        {
             candidates.push(PathBuf::from(xdg).join("omnifetch/config.toml"));
         }
-        if let Ok(home) = std::env::var("HOME") {
+        if let Some(home) = crate::utils::env_bytes(c"HOME")
+            && let Ok(home) = std::str::from_utf8(home)
+        {
             candidates.push(PathBuf::from(home).join(".config/omnifetch/config.toml"));
         }
         // XDG_CONFIG_HOME and HOME often resolve to the same file; do not

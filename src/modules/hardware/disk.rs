@@ -1,7 +1,6 @@
 use crate::utils;
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::ffi::CString;
 
 /// Device-selection options for `disk` (config `disk_folders`,
 /// `disk_show_removable`, `disk_show_btrfs_subvolumes`). The default
@@ -302,24 +301,33 @@ pub fn collect_with_options(options: DiskOptions<'_>) -> Option<(String, HashMap
         }
         seen_mounts.push(mount.clone());
 
-        let c_mount = match CString::new(mount.as_ref()) {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
-        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::statvfs(c_mount.as_ptr(), &mut st) } != 0 {
+        let mount_bytes = mount.as_bytes();
+        if mount_bytes.len() >= 4096 || mount_bytes.contains(&0) {
             continue;
         }
-        let total = st.f_blocks as u64 * st.f_frsize as u64;
+        let mut c_mount = [0u8; 4096];
+        c_mount[..mount_bytes.len()].copy_from_slice(mount_bytes);
+        let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { crate::utils::raw_sys::sys_statfs(c_mount.as_ptr(), &mut st) } != 0 {
+            continue;
+        }
+        let frsize = if st.f_frsize > 0 {
+            st.f_frsize as u64
+        } else {
+            st.f_bsize as u64
+        };
+        let total = st.f_blocks as u64 * frsize;
         if total == 0 {
             continue;
         }
-        let free = st.f_bavail as u64 * st.f_frsize as u64;
+        let free = st.f_bavail as u64 * frsize;
         let used = total.saturating_sub(free);
         let pct = ((used as f64 / total as f64) * 100.0).round() as u64;
 
-        let used_fmt = utils::format_bytes(used);
-        let total_fmt = utils::format_bytes(total);
+        let mut used_fmt = String::with_capacity(16);
+        let mut total_fmt = String::with_capacity(16);
+        utils::format_bytes_into(&mut used_fmt, used);
+        utils::format_bytes_into(&mut total_fmt, total);
         let mut display =
             String::with_capacity(mount.len() + used_fmt.len() + total_fmt.len() + 16);
         display.push_str(&mount);
@@ -355,16 +363,11 @@ pub fn collect_with_options(options: DiskOptions<'_>) -> Option<(String, HashMap
         .iter()
         .find(|entry| entry.mount == "/")
         .unwrap_or(&entries[0]);
-    let mut vars = HashMap::with_capacity(10);
-    vars.insert("m".into(), primary.mount.clone());
-    vars.insert("mount".into(), primary.mount.clone());
-    vars.insert("u".into(), primary.used_fmt.clone());
-    vars.insert("used".into(), primary.used_fmt.clone());
-    vars.insert("t".into(), primary.total_fmt.clone());
-    vars.insert("total".into(), primary.total_fmt.clone());
-    let pct_s = primary.pct.to_string();
-    vars.insert("p".into(), pct_s.clone());
-    vars.insert("pct".into(), pct_s);
+    if !crate::modules::collect_needs_vars() && !options.age_vars {
+        let displays: Vec<&str> = entries.iter().map(|entry| entry.display.as_str()).collect();
+        return Some((displays.join(", "), HashMap::new()));
+    }
+    let mut vars = disk_vars(primary);
 
     if options.age_vars {
         // OS-install age from the root directory's birth time. The
@@ -386,6 +389,20 @@ pub fn collect_with_options(options: DiskOptions<'_>) -> Option<(String, HashMap
 
     let displays: Vec<&str> = entries.iter().map(|entry| entry.display.as_str()).collect();
     Some((displays.join(", "), vars))
+}
+
+fn disk_vars(primary: &Entry) -> HashMap<String, String> {
+    let mut vars = HashMap::with_capacity(10);
+    vars.insert("m".into(), primary.mount.clone());
+    vars.insert("mount".into(), primary.mount.clone());
+    vars.insert("u".into(), primary.used_fmt.clone());
+    vars.insert("used".into(), primary.used_fmt.clone());
+    vars.insert("t".into(), primary.total_fmt.clone());
+    vars.insert("total".into(), primary.total_fmt.clone());
+    let pct_s = primary.pct.to_string();
+    vars.insert("p".into(), pct_s.clone());
+    vars.insert("pct".into(), pct_s);
+    vars
 }
 
 #[cfg(test)]

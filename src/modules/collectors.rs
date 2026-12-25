@@ -6,7 +6,23 @@ use super::peripherals;
 use super::system;
 use super::visual;
 
+use std::cell::Cell;
 use std::collections::HashMap;
+
+thread_local! {
+    /// Default `true` so unit tests that call `collect()` still see
+    /// template variables. `main` clears it for modules whose output
+    /// is printed as-is, skipping HashMap fills on the hot path.
+    static COLLECT_NEEDS_VARS: Cell<bool> = const { Cell::new(true) };
+}
+
+pub fn set_collect_needs_vars(needs: bool) {
+    COLLECT_NEEDS_VARS.with(|flag| flag.set(needs));
+}
+
+pub fn collect_needs_vars() -> bool {
+    COLLECT_NEEDS_VARS.with(|flag| flag.get())
+}
 
 pub struct CollectContext<'a> {
     pub is_network_enabled: bool,

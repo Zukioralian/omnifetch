@@ -41,6 +41,10 @@ pub fn collect() -> Option<(String, HashMap<String, String>)> {
         format!("{} {}", name, version)
     };
 
+    if !crate::modules::collect_needs_vars() {
+        return Some((display, HashMap::new()));
+    }
+
     let mut vars = HashMap::with_capacity(6);
     vars.insert("name".into(), name);
     vars.insert("version".into(), version);

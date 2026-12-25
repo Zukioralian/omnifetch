@@ -26,7 +26,7 @@ cargo build --release
 ./target/release/omnifetch
 ```
 
-The static musl build and the host-specific flags are described in [Building](docs/en/building.md).
+The static musl build and the host-specific flags are described in [Building](docs/en/building.md). Full-process timings use the C harness in [Benchmarking](docs/en/benchmarking.md).
 
 ## Usage examples
 
@@ -67,5 +67,6 @@ Invalid values produce a warning and fall back to defaults. Use `--check-config`
 | [Templates](docs/en/templates.md) | Expressions, filters, bars, conditionals, arithmetic, and validation |
 | [Presets](docs/en/presets.md) | Built-in presets, user preset files, selection order, and merging |
 | [Building](docs/en/building.md) | Release, static musl, checks, and benchmark commands |
+| [Benchmarking](docs/en/benchmarking.md) | C spawn harness, stdout checks, and `--timing` |
 
 The Russian documentation is in [docs/ru/](docs/ru/configuration.md).

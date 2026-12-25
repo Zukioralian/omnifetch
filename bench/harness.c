@@ -94,6 +94,9 @@ static uint64_t percentile(uint64_t *sorted, int n, int pct) {
 
 static void pin_cpu(int cpu) {
     cpu_set_t set;
+    if (cpu < 0) {
+        return;
+    }
     CPU_ZERO(&set);
     CPU_SET(cpu, &set);
     if (sched_setaffinity(0, sizeof(set), &set) != 0) {

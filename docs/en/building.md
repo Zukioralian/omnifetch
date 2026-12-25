@@ -39,6 +39,7 @@ For the musl target, `.cargo/config.toml` sets different flags from the default 
 - `target-cpu=x86-64-v2` keeps instruction selection above the generic x86-64 baseline without using the build host's full CPU features. The artifact requires an x86-64-v2 CPU.
 - `relocation-model=static` links an `ET_EXEC` image without dynamic relocations. The main executable loses ASLR; stack and mmap ASLR remain. Removing this flag restores a static PIE layout.
 - `--gc-sections`, `-z noseparate-code`, and `--build-id=none` reduce unused sections and image overhead.
+- `force-unwind-tables=no` and `--no-eh-frame-hdr` drop unwind metadata from the musl release image. Host `cargo test` stays on the GNU target and keeps the default tables.
 
 The musl artifact is statically linked and doesn't need a dynamic loader or system libc. It still reads local procfs, sysfs, and other system files at runtime.
 
@@ -68,20 +69,10 @@ cargo run --release -- --json
 
 ## Benchmarking
 
-The warmed-cache path is short enough that process startup dominates, so use a benchmark tool that skips shell startup:
+Full-process timings, stdout comparison, and the limits of `--timing` are in [Benchmarking](benchmarking.md). Build the C harness and measure the musl binary:
 
 ```sh
-hyperfine -N --warmup 10 --runs 100 \
-    ./target/x86_64-unknown-linux-musl/release/omnifetch
-hyperfine -N --warmup 10 --runs 100 \
-    ./target/x86_64-unknown-linux-musl/release/omnifetch --no-cache
+clang -O2 -Wall -Wextra -o bench/harness bench/harness.c
+bench/harness --warmup 50 --runs 200 -- \
+    ./target/x86_64-unknown-linux-musl/release/omnifetch --logo none
 ```
-
-On the development machine used for the 0.1.0 checks, 100 runs after 10 warmups gave these medians:
-
-| Command | Median |
-| --- | ---: |
-| `omnifetch` with a warmed cache | 0.825 ms |
-| `omnifetch --no-cache` | 2.498 ms |
-
-Times depend on the CPU, storage, loaded modules, and cache state. Those numbers are a local measurement, not a guarantee for other systems. Use `--all` and `--no-cache` to measure the broad cold path, or select specific modules with `-m` to compare changes in one collector.
